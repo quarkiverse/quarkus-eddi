@@ -335,6 +335,46 @@ public class WireMockEddiResource implements QuarkusTestResourceLifecycleManager
 
                                 """)));
 
+        // --- SSE: slow turns — EDDI sends a comment frame after 15 silent seconds.
+        // Dribbled, so that frames arrive one by one instead of in a single buffer.
+        stubFor(post(urlPathEqualTo("/agents/conv-slow-001/stream"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "text/event-stream")
+                        .withBody("""
+                                :keep-alive
+
+                                event: token
+                                data: Hello
+
+                                :keep-alive
+
+                                event: token
+                                data:  again
+
+                                :keep-alive
+
+                                event: done
+                                data: {"conversationId":"conv-slow-001","conversationState":"READY"}
+
+                                """)
+                        .withChunkedDribbleDelay(12, 300)));
+        stubFor(post(urlPathMatching("/groups/group-slow/conversations/(stream|gc-1/(continue|approve)/stream)"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "text/event-stream")
+                        .withBody("""
+                                event: group_start
+                                data: {"groupConversationId":"gc-1"}
+
+                                :keep-alive
+
+                                event: group_complete
+                                data: {"state":"COMPLETED"}
+
+                                """)
+                        .withChunkedDribbleDelay(6, 150)));
+
         // --- SSE: log live tail with a heartbeat comment frame (RestLogAdmin) ---
         stubFor(get(urlPathEqualTo("/administration/logs/stream"))
                 .willReturn(aResponse()

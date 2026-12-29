@@ -23,9 +23,11 @@ import io.quarkiverse.eddi.EddiStreamException;
 import io.quarkiverse.eddi.StreamListener;
 import io.quarkiverse.eddi.model.ConversationResult;
 import io.quarkiverse.eddi.model.ConversationState;
+import io.quarkiverse.eddi.model.HitlDecision;
 import io.quarkiverse.eddi.model.StreamToken;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.smallrye.mutiny.Multi;
 
 /**
  * SSE streaming against a WireMock-simulated EDDI {@code /agents/{id}/stream}.
@@ -153,6 +155,54 @@ class EddiStreamingTest {
         assertEquals(List.of("group_start", "speaker_complete", "group_complete"),
                 events.stream().map(StreamToken::type).toList());
         assertEquals("{\"speaker\":\"Rosa\",\"response\":\"Monolith.\"}", events.get(1).text());
+    }
+
+    @Test
+    void keepAliveCommentsNeverBecomeReplyText() {
+        List<StreamToken> tokens = eddi.agent("any").conversation("conv-slow-001").sayStreaming("Hi")
+                .collect().asList().await().atMost(Duration.ofSeconds(10));
+
+        // An unnamed event maps to "token", so an unfiltered comment frame would show up as one
+        assertEquals(List.of("token", "token", "done"), tokens.stream().map(StreamToken::type).toList());
+        assertEquals(List.of("Hello", " again"),
+                tokens.stream().filter(StreamToken::isToken).map(StreamToken::text).toList());
+    }
+
+    @Test
+    void listenerGetsNoTokenForKeepAliveComments() throws Exception {
+        List<String> texts = new CopyOnWriteArrayList<>();
+        CompletableFuture<ConversationResult> done = new CompletableFuture<>();
+        eddi.agent("any").conversation("conv-slow-001").sayStreaming("Hi", new StreamListener() {
+            @Override
+            public void onToken(String text) {
+                texts.add(text);
+            }
+
+            @Override
+            public void onComplete(ConversationResult result) {
+                done.complete(result);
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                done.completeExceptionally(error);
+            }
+        });
+
+        assertEquals(ConversationState.READY, done.get(10, TimeUnit.SECONDS).conversationState());
+        assertEquals(List.of("Hello", " again"), texts);
+    }
+
+    @Test
+    void groupStreamsSkipKeepAliveComments() {
+        var group = eddi.group("group-slow");
+        for (Multi<StreamToken> stream : List.of(
+                group.discussStreaming("Monolith?"),
+                group.continueDiscussionStreaming("gc-1", "And the database?"),
+                group.approveStreaming("gc-1", HitlDecision.approve()))) {
+            List<StreamToken> events = stream.collect().asList().await().atMost(Duration.ofSeconds(10));
+            assertEquals(List.of("group_start", "group_complete"), events.stream().map(StreamToken::type).toList());
+        }
     }
 
     @Test
